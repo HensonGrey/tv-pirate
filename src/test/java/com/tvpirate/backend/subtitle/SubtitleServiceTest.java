@@ -207,6 +207,61 @@ class SubtitleServiceTest {
     }
 
     @Test
+    void anAssFileKeepsOnlyItsDialogue() {
+        expectSearch(SEARCH_MOVIE, """
+                {"status":true,"subtitles":[{"release_name":"Fight Club 1999","language":"EN","season":0,"episode":0,\
+                "hi":false,"unpack_files":[{"file_n_id":"ass1","name":"fc.en.ass","season":0,"episode":0,\
+                "language":"EN","hi":false,"format":"ass","md5":"m1","url":"/subtitle/1/ass1?api_key=secret"}]}]}""");
+        String ass = """
+                [Script Info]
+                ScriptType: v4.00+
+
+                [Events]
+                Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+                Dialogue: 0,0:00:05.50,0:00:07.00,Default,,0,0,0,,{\\i1}Second,{\\i0} with a comma.
+                Dialogue: 0,0:00:01.00,0:00:09.00,Signs,,0,0,0,,PAPER STREET SOAP CO.
+                Dialogue: 0,0:00:01.00,0:00:09.00,Default,Sign,0,0,0,,{\\an8}LOU'S TAVERN
+                Dialogue: 0,0:00:01.00,0:00:09.00,Default,,0,0,0,,{\\an7\\pos(10,10)}A positioned sign
+                Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,A comment
+                Dialogue: 0,0:00:01.00,0:00:02.50,Default,Tyler,0,0,0,,His name was\\N\\NRobert Paulson.
+                """;
+        expectFile("/subtitle/1/ass1", ass.replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8));
+
+        assertThat(new String(service.resolve("movie", 550, null, null, "en"), StandardCharsets.UTF_8)).isEqualTo("""
+                WEBVTT
+
+                00:00:01.000 --> 00:00:02.500
+                His name was
+                Robert Paulson.
+
+                00:00:05.500 --> 00:00:07.000
+                Second, with a comma.
+                """);
+        api.verify();
+        files.verify();
+    }
+
+    @Test
+    void anExactSeasonSrtIsTriedBeforeAssAndBeforeAGuessedSeason() {
+        expectSearch(SEARCH_TV, """
+                {"status":true,"subtitles":[
+                 {"release_name":"[Group] Show - 02","language":"EN","season":1,"episode":2,"hi":false,"unpack_files":[
+                   {"file_n_id":"guess","name":"[Group] Show - 02.srt","season":0,"episode":2,"language":"EN",\
+                "hi":false,"format":"srt","md5":"a","url":"/subtitle/9/guess?api_key=secret"}]},
+                 {"release_name":"Show.S01E02.CR","language":"EN","season":1,"episode":2,"hi":false,"unpack_files":[
+                   {"file_n_id":"ass","name":"Show.S01E02.CR.ass","season":1,"episode":2,"language":"EN",\
+                "hi":false,"format":"ass","md5":"b","url":"/subtitle/9/ass?api_key=secret"}]},
+                 {"release_name":"Show.S01E02.NF","language":"EN","season":1,"episode":2,"hi":false,"unpack_files":[
+                   {"file_n_id":"srt","name":"Show.S01E02.NF.srt","season":1,"episode":2,"language":"EN",\
+                "hi":false,"format":"srt","md5":"c","url":"/subtitle/9/srt?api_key=secret"}]}]}""");
+        expectFile("/subtitle/9/srt", SRT.getBytes(StandardCharsets.UTF_8));
+
+        assertThat(new String(service.resolve("tv", 1396, 1, 2, "en"), StandardCharsets.UTF_8)).isEqualTo(VTT);
+        api.verify();
+        files.verify();
+    }
+
+    @Test
     void aQuotaErrorIsReportedAsUnavailable() {
         api.expect(requestTo(SEARCH_MOVIE))
                 .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS)

@@ -12,11 +12,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -41,8 +43,8 @@ import com.github.benmanes.caffeine.cache.Caffeine;
  * SubDL proxy: search by TMDB id, download once, serve from a local cache.
  * The free plan allows 50 keyed downloads a day, so cached bytes are the only
  * thing re-served; downloads are fetched keyless, keeping the key in the
- * search header alone. SRT is converted to VTT — browsers only speak WebVTT.
- * vault:subtitles-deep-dive#provider
+ * search header alone. SRT and ASS/SSA are converted to VTT — browsers only
+ * speak WebVTT. vault:subtitles-deep-dive#provider
  */
 @Service
 public class SubtitleService {
@@ -68,6 +70,16 @@ public class SubtitleService {
 
     /** SRT timestamps use commas, VTT wants dots — only timestamp lines change. */
     private static final Pattern SRT_TIME = Pattern.compile("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})");
+
+    /** Formats that can become VTT. Most anime subs on SubDL are ASS (Crunchyroll rips, fansubs). */
+    private static final Set<String> SHOWABLE = Set.of("srt", "vtt", "ass", "ssa");
+
+    /** ASS times are H:MM:SS.cc — centiseconds. */
+    private static final Pattern ASS_TIME = Pattern.compile("(\\d{1,2}):(\\d{2}):(\\d{2})\\.(\\d{1,3})");
+    /** Override blocks like {\i1} or {\an8}: styling the overlay can't use. */
+    private static final Pattern ASS_TAGS = Pattern.compile("\\{[^}]*}");
+    /** Positioned or drawn lines (\pos, \move, \p1) are on-screen signs and karaoke, not speech. */
+    private static final Pattern ASS_TYPESET = Pattern.compile("\\\\(pos|move)\\(|\\\\p[1-9]");
 
     /** Cache file names: "<titleKey>.<file_n_id>.vtt". The dot keeps "pt" from
      * matching a "pt-BR" file — ids may contain letters and dashes. */
@@ -197,7 +209,7 @@ public class SubtitleService {
         throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no subtitles found");
     }
 
-    /** Every file the lookup could use, hearing-impaired last and API order otherwise.
+    /** Every file the lookup could use, best first (see {@link #rank}), API order otherwise.
      * Language and `hi` flags are self-reported and unreliable, so this only narrows
      * the list — the decode checks in {@link #toVtt} do the real filtering. */
     private static List<Candidate> candidates(SearchResponse search, String mediaType,
@@ -214,17 +226,28 @@ public class SubtitleService {
             if (subtitle == null || subtitle.unpackFiles() == null) continue;
             for (SubFile file : subtitle.unpackFiles()) {
                 if (file == null || file.url() == null) continue;
-                if (!isTextFormat(file)) continue;
+                String format = format(file);
+                if (format == null) continue;
                 if (!languageMatches(wanted, file.language())) continue;
                 if (tv && !matchesEpisode(file, wantedSeason, wantedEpisode)) continue;
                 String id = fileId(file);
                 if (id == null || !seen.add(id)) continue; // the same upload is often listed twice
-                usable.add(new Candidate(file, id, hearingImpaired(subtitle, file)));
+                usable.add(new Candidate(file, id, rank(subtitle, file, format, wantedSeason)));
             }
         }
-        // Stable sort: equal flags keep the API's order, which is the only ranking there is.
-        usable.sort(Comparator.comparingInt(c -> c.hearingImpaired() ? 1 : 0));
+        // Stable sort: equal ranks keep the API's order, the only other signal there is.
+        usable.sort(Comparator.comparingInt(Candidate::rank));
         return usable;
+    }
+
+    /** Lower is tried first. A guessed season (0) weighs most: fansubs number episodes
+     * per arc, so "- 05" can be another season's episode. Then ASS (lossy conversion),
+     * then hearing-impaired. */
+    private static int rank(Subtitle subtitle, SubFile file, String format, int wantedSeason) {
+        int fileSeason = file.season() == null ? 0 : file.season();
+        return (fileSeason != wantedSeason ? 4 : 0)
+                + (format.equals("ass") || format.equals("ssa") ? 2 : 0)
+                + (hearingImpaired(subtitle, file) ? 1 : 0);
     }
 
     /** Season 0 means "unknown" and is allowed; every other season must match. */
@@ -240,12 +263,13 @@ public class SubtitleService {
         return actual == null || actual.isBlank() || wanted.equals(subdlLanguage(actual));
     }
 
-    private static boolean isTextFormat(SubFile file) {
+    /** srt, vtt, ass or ssa from SubDL's format field, else the file's extension; null
+     * for anything that can't become VTT (sub/idx). */
+    private static String format(SubFile file) {
         String format = file.format() == null ? "" : file.format().toLowerCase(Locale.ROOT);
-        if (format.equals("srt") || format.equals("vtt")) return true;
-        if (format.equals("ass") || format.equals("ssa") || format.equals("sub")) return false;
         String name = file.name() == null ? "" : file.name().toLowerCase(Locale.ROOT);
-        return name.endsWith(".srt") || name.endsWith(".vtt");
+        if (!SHOWABLE.contains(format)) format = name.substring(name.lastIndexOf('.') + 1);
+        return SHOWABLE.contains(format) ? format : null;
     }
 
     private static boolean hearingImpaired(Subtitle subtitle, SubFile file) {
@@ -324,11 +348,11 @@ public class SubtitleService {
         return text.startsWith("\uFEFF") ? text.substring(1) : text;
     }
 
-    /** WEBVTT passes through; SRT gets the header plus dot timestamps. */
+    /** WEBVTT passes through; SRT gets the header plus dot timestamps; ASS/SSA keeps its speech. */
     private static byte[] toVtt(byte[] content) {
         String text = decode(content).replace("\r\n", "\n");
-        if (text.startsWith("[Script Info]") || text.startsWith(";FFMETADATA")) {
-            throw new UnusableSubtitle(); // ASS/SSA slipped through: browsers can't show it
+        if (text.startsWith("[Script Info]")) {
+            return assToVtt(text);
         }
         if (text.startsWith("WEBVTT")) {
             return text.getBytes(StandardCharsets.UTF_8);
@@ -338,6 +362,39 @@ public class SubtitleService {
         }
         return ("WEBVTT\n\n" + SRT_TIME.matcher(text).replaceAll("$1.$2"))
                 .getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Dialogue lines only. Signs and karaoke are dropped: the overlay shows one cue at a
+     * time, so a long sign would hide the speech under it. Line layout is fixed by the
+     * format: Layer/Marked, Start, End, Style, Name, 3 margins, Effect, Text (may hold commas). */
+    private static byte[] assToVtt(String text) {
+        List<String> cues = new ArrayList<>();
+        for (String line : text.split("\n")) {
+            if (!line.startsWith("Dialogue:")) continue;
+            String[] field = line.substring("Dialogue:".length()).split(",", 10);
+            if (field.length < 10 || field[3].toLowerCase(Locale.ROOT).contains("sign")
+                    || field[4].strip().equalsIgnoreCase("sign") // Crunchyroll's actor tag for signs
+                    || ASS_TYPESET.matcher(field[9]).find()) continue;
+            String start = vttTime(field[1]);
+            String end = vttTime(field[2]);
+            String cue = ASS_TAGS.matcher(field[9]).replaceAll("")
+                    .replaceAll("\\\\[nh]", " ")          // soft break and hard space
+                    .replaceAll("(\\s*\\\\N)+\\s*", "\n") // hard breaks, never a blank line inside a cue
+                    .strip();
+            if (start == null || end == null || cue.isEmpty()) continue;
+            cues.add(start + " --> " + end + "\n" + cue);
+        }
+        if (cues.isEmpty()) throw new UnusableSubtitle(); // signs only, or no events at all
+        Collections.sort(cues); // zero-padded times sort as text; ASS lines needn't be in order
+        return ("WEBVTT\n\n" + String.join("\n\n", cues) + "\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** "0:01:02.03" → "00:01:02.030"; null when it isn't an ASS time. */
+    private static String vttTime(String ass) {
+        Matcher time = ASS_TIME.matcher(ass.strip());
+        if (!time.matches()) return null;
+        return String.format(Locale.ROOT, "%02d:%s:%s.%s", Integer.parseInt(time.group(1)),
+                time.group(2), time.group(3), (time.group(4) + "00").substring(0, 3));
     }
 
     private void cache(String title, Candidate candidate, byte[] vtt) {
@@ -440,5 +497,5 @@ public class SubtitleService {
             String md5,
             String url) {}
 
-    private record Candidate(SubFile file, String id, boolean hearingImpaired) {}
+    private record Candidate(SubFile file, String id, int rank) {}
 }
