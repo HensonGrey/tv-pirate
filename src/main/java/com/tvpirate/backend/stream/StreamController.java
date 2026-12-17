@@ -19,7 +19,6 @@ import com.tvpirate.backend.ratelimit.RateLimitPolicy;
 import com.tvpirate.backend.ratelimit.RateLimited;
 import com.tvpirate.backend.security.AuthedUser;
 import com.tvpirate.backend.stream.StreamProvider.ResolveRequest;
-import com.tvpirate.backend.stream.StreamProvider.StreamSource;
 import com.tvpirate.backend.stream.dto.SourceDto;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -46,11 +45,16 @@ public class StreamController {
         return streamService.providerNames();
     }
 
-    /** Resolve exactly the named provider; each source comes back as a
-     * proxied URL — the real one (and its referer headers) never leaves. */
+    /**
+     * Resolve through the backend failover chain and return the first working
+     * provider's sources as proxied URLs — the real URL and its headers never
+     * leave the server. {@code provider} is optional and only acts as a first
+     * preference for older clients; the chain still falls through on failure.
+     * vault:provider-failover-and-expansion-2026-12-17#failover
+     */
     @GetMapping("/sources")
     @RateLimited(RateLimitPolicy.STREAM_RESOLVE)
-    public List<SourceDto> sources(@RequestParam String provider,
+    public List<SourceDto> sources(@RequestParam(required = false) String provider,
                                    @RequestParam String type,
                                    @RequestParam long tmdbId,
                                    @RequestParam(required = false) Integer season,
@@ -63,22 +67,23 @@ public class StreamController {
         if (type.equals("tv") && (season == null || episode == null)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "season and episode are required for tv");
         }
-        if (!streamService.isAvailable(provider)) {
+        String preferred = provider == null || provider.isBlank() ? null : provider;
+        if (preferred != null && !streamService.isAvailable(preferred)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "provider is not available");
         }
-        List<StreamSource> resolved;
+        StreamService.Resolved resolved;
         try {
             ResolveRequest request = new ResolveRequest(type, tmdbId, season, episode);
-            if (!streamService.isCached(provider, request)) {
+            if (!streamService.isCached(preferred, request)) {
                 RateLimitInterceptor.chargeGlobal(httpRequest);
             }
-            resolved = streamService.resolve(provider, request);
+            resolved = streamService.resolveFrom(preferred, request);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
         long ownerId = ((AuthedUser) authentication.getPrincipal()).id();
-        return resolved.stream()
-                .map(source -> new SourceDto(source.quality(), source.format(),
+        return resolved.sources().stream()
+                .map(source -> new SourceDto(resolved.provider(), source.quality(), source.format(),
                         "/api/stream/proxy/" + proxyService.register(source.url(), source.headers(), ownerId)))
                 .toList();
     }

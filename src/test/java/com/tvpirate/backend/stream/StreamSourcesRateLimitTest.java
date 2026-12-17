@@ -104,6 +104,16 @@ class StreamSourcesRateLimitTest {
         assertThat(providerCalls).hasValue(0);
     }
 
+    @Test
+    void aRequestWithoutAProviderUsesTheFailoverChain() throws Exception {
+        assertThat(resolveWithoutProvider(7, 550)).isEqualTo(200);
+        assertThat(providerCalls).hasValue(1);
+
+        // A cached chain answer does not spend the site-wide allowance either.
+        assertThat(resolveWithoutProvider(8, 550)).isEqualTo(200);
+        assertThat(providerCalls).hasValue(1);
+    }
+
     private int resolve(long guestId, long tmdbId) throws Exception {
         return resolve(guestId, "vixsrc", tmdbId);
     }
@@ -114,6 +124,17 @@ class StreamSourcesRateLimitTest {
         SecurityContextHolder.getContext().setAuthentication(authentication);
         return mockMvc.perform(get("/api/stream/sources")
                         .param("provider", provider)
+                        .param("type", "movie")
+                        .param("tmdbId", String.valueOf(tmdbId))
+                        .principal(authentication))
+                .andReturn().getResponse().getStatus();
+    }
+
+    private int resolveWithoutProvider(long guestId, long tmdbId) throws Exception {
+        AuthedUser user = new AuthedUser(guestId, "guest-" + guestId, "GUEST", null);
+        var authentication = new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+        return mockMvc.perform(get("/api/stream/sources")
                         .param("type", "movie")
                         .param("tmdbId", String.valueOf(tmdbId))
                         .principal(authentication))
