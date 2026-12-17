@@ -32,7 +32,8 @@ public interface StreamProvider {
     /** One playable result: the quality label the switcher shows, the URL,
      * any headers (Referer/Origin) the CDN demands — the proxy replays them;
      * the browser never can — and the media format ("mp4" | "hls") so the
-     * player knows which engine to load. */
+     * player knows which engine to load. An empty headers map is deliberate:
+     * the proxy sends no browser User-Agent for headerless rows. */
     record StreamSource(String quality, String url, Map<String, String> headers, String format) {
     }
 }

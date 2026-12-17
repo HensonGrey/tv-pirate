@@ -141,7 +141,7 @@ public class TmdbClient {
             @JsonProperty("release_date") String releaseDate,
             @JsonProperty("first_air_date") String firstAirDate) {}
 
-    record TmdbMovieDetail(
+    public record TmdbMovieDetail(
             long id,
             String title,
             String overview,
@@ -150,9 +150,11 @@ public class TmdbClient {
             @JsonProperty("vote_average") double voteAverage,
             List<GenreEntry> genres,
             @JsonProperty("release_date") String releaseDate,
-            Integer runtime) {}
+            Integer runtime,
+            @JsonProperty("original_title") String originalTitle,
+            @JsonProperty("original_language") String originalLanguage) {}
 
-    record TmdbTvDetail(
+    public record TmdbTvDetail(
             long id,
             String name,
             String overview,
@@ -163,15 +165,18 @@ public class TmdbClient {
             @JsonProperty("first_air_date") String firstAirDate,
             @JsonProperty("number_of_seasons") Integer numberOfSeasons,
             @JsonProperty("number_of_episodes") Integer numberOfEpisodes,
-            @JsonProperty("episode_run_time") List<Integer> episodeRunTime) {}
+            @JsonProperty("episode_run_time") List<Integer> episodeRunTime,
+            @JsonProperty("original_name") String originalName,
+            @JsonProperty("original_language") String originalLanguage,
+            List<TmdbSeasonSummary> seasons) {}
 
-    record TmdbSeasonDetail(
+    public record TmdbSeasonDetail(
             @JsonProperty("season_number") Integer seasonNumber,
             String name,
             @JsonProperty("poster_path") String posterPath,
             List<TmdbEpisode> episodes) {}
 
-    record TmdbEpisode(
+    public record TmdbEpisode(
             @JsonProperty("episode_number") Integer episodeNumber,
             String name,
             String overview,
@@ -179,7 +184,12 @@ public class TmdbClient {
             Integer runtime) {}
 
     /** One row of a genre table (also the shape of a detail's genres list). */
-    record GenreEntry(long id, String name) {}
+    public record GenreEntry(long id, String name) {}
+
+    /** Season summary on a TV detail; MovieBox uses the episode counts to map absolute episodes. */
+    public record TmdbSeasonSummary(
+            @JsonProperty("season_number") Integer seasonNumber,
+            @JsonProperty("episode_count") Integer episodeCount) {}
 
     record GenreListResponse(List<GenreEntry> genres) {}
 

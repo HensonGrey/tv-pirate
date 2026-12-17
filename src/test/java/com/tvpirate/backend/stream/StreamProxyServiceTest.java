@@ -200,6 +200,37 @@ class StreamProxyServiceTest {
         }
     }
 
+    @Test
+    void aHeaderlessTargetIsNotGivenABrowserUserAgent() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> upstreamUserAgent =
+                new java.util.concurrent.atomic.AtomicReference<>("sentinel");
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            upstreamUserAgent.set(exchange.getRequestHeaders().getFirst("User-Agent"));
+            byte[] body = "video-bytes".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            StreamProxyService local = new StreamProxyService(new PublicTargetGuard() {
+                @Override
+                public void assertPublicTarget(String rawUrl) {
+                }
+            });
+            String root = local.register(
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/video.mp4", Map.of(), OWNER);
+
+            assertThat(local.stream(root, null).getStatusCode().value()).isEqualTo(200);
+            // MovieBox's headerless direct rows reject a browser UA with 428.
+            assertThat(upstreamUserAgent.get()).doesNotContain("Chrome/123.0.0.0");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     // --- helpers ---
 
     private String rewrite(String playlist, String root) throws Exception {

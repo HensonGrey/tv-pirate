@@ -3,11 +3,15 @@ package com.tvpirate.backend.stream;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
-import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.tvpirate.backend.stream.StreamProvider.ResolveRequest;
 import com.tvpirate.backend.stream.StreamProvider.StreamSource;
@@ -22,12 +26,13 @@ import com.tvpirate.backend.stream.StreamProvider.StreamSource;
 public class StreamService {
 
     private static final Duration CACHE_TTL = Duration.ofMinutes(5);
+    private static final ExecutorService RESOLVE_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     /** Registry key: provider + title coordinates. Season/episode are null for movies. */
     private record StreamKey(String provider, String mediaType, long tmdbId, Integer season, Integer episode) {}
 
     private final Map<String, StreamProvider> providers;
-    private final Cache<StreamKey, List<StreamSource>> cache;
+    private final AsyncCache<StreamKey, List<StreamSource>> cache;
 
     /** Spring injects every @Component implementing StreamProvider; each one's
      *  name() is its registry id. */
@@ -37,7 +42,7 @@ public class StreamService {
         this.cache = Caffeine.newBuilder()
                 .expireAfterWrite(CACHE_TTL)
                 .maximumSize(1000)
-                .build();
+                .buildAsync();
     }
 
     /** Picker list, sorted — so the UI shows a stable order between visits. */
@@ -58,7 +63,14 @@ public class StreamService {
      */
     public List<StreamSource> resolve(String provider, ResolveRequest request) {
         StreamProvider impl = providerFor(provider);
-        return cache.get(keyFor(provider, request), k -> impl.resolve(request));
+        CompletableFuture<List<StreamSource>> future = cache.get(keyFor(provider, request),
+                (key, executor) -> CompletableFuture.supplyAsync(() -> impl.resolve(request), RESOLVE_EXECUTOR));
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException runtime) throw runtime;
+            throw e;
+        }
     }
 
     /** Whether a resolve would be answered without calling the provider. */

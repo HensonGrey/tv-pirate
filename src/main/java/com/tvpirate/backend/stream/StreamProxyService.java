@@ -197,7 +197,10 @@ public class StreamProxyService {
         for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
             guard.assertPublicTarget(url);
             ClientHttpRequest request = factory.createRequest(URI.create(url), HttpMethod.GET);
-            request.getHeaders().set(HttpHeaders.USER_AGENT, BROWSER_UA);
+            // MovieBox has deliberately headerless direct rows; its CDN rejects a browser UA.
+            if (!target.headers().isEmpty()) {
+                request.getHeaders().set(HttpHeaders.USER_AGENT, BROWSER_UA);
+            }
             target.headers().forEach(request.getHeaders()::set);
             if (range != null) request.getHeaders().set(HttpHeaders.RANGE, range);
             ClientHttpResponse response = request.execute();
